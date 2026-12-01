@@ -27,9 +27,14 @@
     "multiscale": false,
     "match_mode": "ring",
     "icon_size": 130,
+    "use_second": false,
+    "threshold2": 0.55,
+    "icon2_size": 28,
+    "second_search": 26,
     "motion_fallback": false,
     "static_diff": 1.5
   },
   "roi": null,
-  "icon_center": null
+  "icon_center": null,
+  "icon_center2": null
 }

@@ -5,20 +5,29 @@ import cv2
 import numpy as np
 
 TEMPLATE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "template.png")
+# 第二图标位：暂停时控制条左下角的三角播放符号。它没有圆环结构，
+# 只能用灰度模板匹配，和中央那个白圆环是两套完全独立的判据。
+TEMPLATE2_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "template2.png")
+# 匹配块的最小灰度标准差。TM_CCOEFF_NORMED 的分母就是块内标准差，
+# 平坦区域（黑屏、纯白纸）分母趋近 0，噪声会被放大成虚高分：实测把标定点
+# 挪到屏幕外暗区能拿到 0.63，比真三角旁边的数字区还高。先卡对比度再说。
+SECOND_MIN_STD = 15.0
 
 
 class Detector:
     def __init__(self, state):
         self.state = state
         self.template = None
+        self.template2 = None
         self.load_template()
 
     # ---------- 模板持久化 ----------
     def load_template(self):
-        if os.path.exists(TEMPLATE_PATH):
-            img = cv2.imread(TEMPLATE_PATH, cv2.IMREAD_GRAYSCALE)
-            if img is not None:
-                self.template = img
+        for path, attr in ((TEMPLATE_PATH, "template"), (TEMPLATE2_PATH, "template2")):
+            if os.path.exists(path):
+                img = cv2.imread(path, cv2.IMREAD_GRAYSCALE)
+                if img is not None:
+                    setattr(self, attr, img)
         return self.template is not None
 
     def save_template(self):
@@ -27,9 +36,12 @@ class Detector:
 
     def clear_template(self):
         self.template = None
+        self.template2 = None
         self.state.config["icon_center"] = None
-        if os.path.exists(TEMPLATE_PATH):
-            os.remove(TEMPLATE_PATH)
+        self.state.config["icon_center2"] = None
+        for path in (TEMPLATE_PATH, TEMPLATE2_PATH):
+            if os.path.exists(path):
+                os.remove(path)
 
     # ---------- ROI ----------
     def roi_frame(self, frame):
@@ -114,23 +126,35 @@ class Detector:
         _, cx, cy, r = best
         return {"x": int(ox + cx), "y": int(oy + cy), "r": int(r)}
 
-    def set_template_at(self, frame, cx, cy, size=None):
-        """以全帧坐标 (cx,cy) 为中心裁一块作为播放图标模板。"""
+    def _crop_template(self, frame, cx, cy, size, path, key, attr):
+        """以全帧坐标裁一块灰度和存盘，同时写回配置里的标定坐标。"""
         roi, ox, oy = self.roi_frame(frame)
-        if size is None:
-            size = int(self.state.config["detection"].get("icon_size", 96))
         size = int(size)
+        if roi.shape[1] < size or roi.shape[0] < size:
+            return False
         x0 = int(cx) - size // 2 - ox
         y0 = int(cy) - size // 2 - oy
         x0 = max(0, min(roi.shape[1] - size, x0))
         y0 = max(0, min(roi.shape[0] - size, y0))
-        if roi.shape[1] < size or roi.shape[0] < size:
-            return False
         patch = roi[y0:y0 + size, x0:x0 + size]
-        self.template = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
-        self.state.config["icon_center"] = {"x": int(cx), "y": int(cy), "size": size}
-        self.save_template()
+        tpl = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
+        setattr(self, attr, tpl)
+        cv2.imwrite(path, tpl)
+        self.state.config[key] = {"x": int(cx), "y": int(cy), "size": size}
         return True
+
+    def set_template_at(self, frame, cx, cy, size=None):
+        """以全帧坐标 (cx,cy) 为中心裁一块作为播放图标模板。"""
+        if size is None:
+            size = int(self.state.config["detection"].get("icon_size", 96))
+        return self._crop_template(frame, cx, cy, size, TEMPLATE_PATH, "icon_center", "template")
+
+    def set_template2_at(self, frame, cx, cy, size=None):
+        """第二图标位：左下角的三角播放符号，尺寸小得多，单独存一份模板。"""
+        if size is None:
+            size = int(self.state.config["detection"].get("icon2_size", 28))
+        # 太小（<16px）的模板在缩放和压缩下几乎没有辨识度，兜底放大一点
+        return self._crop_template(frame, cx, cy, max(16, int(size)), TEMPLATE2_PATH, "icon_center2", "template2")
 
     # ---------- 白色圆环检测（亮度对比，兼容深/浅背景） ----------
     def detect_ring(self, frame):
@@ -222,6 +246,55 @@ class Detector:
             "radius": r,
         }
 
+    # ---------- 第二图标位：左下角三角 ----------
+    def use_second(self):
+        """是否启用第二图标位（暂停控制条左下角的三角）。"""
+        return bool(self.state.config["detection"].get("use_second")) and bool(
+            self.state.config.get("icon_center2")
+        )
+
+    def detect_second(self, frame):
+        """在第二图标位附近做灰度模板匹配。
+
+        三角是个实心小图案，没有圆环结构，圆环判据对它无效；改用
+        TM_CCOEFF_NORMED（去均值归一化），对整块画面的亮度漂移不敏感，
+        白底、深底都能用。
+
+        只在标定点周围 ±span 的小窗口里找，而不是整帧搜索：三角旁边就是
+        时间数字「09:59」，整帧搜索很容易被数字里的白色竖条骗到。
+        """
+        icon = self.state.config.get("icon_center2")
+        if not icon or self.template2 is None:
+            return None
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        h, w = gray.shape[:2]
+        cfg = self.state.config["detection"]
+        cx, cy = int(icon["x"]), int(icon["y"])
+        span = max(8, int(cfg.get("second_search", 26)))
+        x0, y0 = max(0, cx - span), max(0, cy - span)
+        x1, y1 = min(w, cx + span), min(h, cy + span)
+        win = gray[y0:y1, x0:x1]
+        best_score, best_loc, best_size = -1.0, None, None
+        # 手机可能被挪动几毫米，尺度也会跟着变，所以照样要多尺度
+        for s in (0.85, 0.925, 1.0, 1.075, 1.15):
+            tpl = cv2.resize(self.template2, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+            th, tw = tpl.shape[:2]
+            if th >= win.shape[0] or tw >= win.shape[1]:
+                continue
+            res = cv2.matchTemplate(win, tpl, cv2.TM_CCOEFF_NORMED)
+            _, mx, _, loc = cv2.minMaxLoc(res)
+            if mx <= best_score:
+                continue
+            patch = win[loc[1]:loc[1] + th, loc[0]:loc[0] + tw]
+            if patch.size == 0 or float(patch.std()) < SECOND_MIN_STD:
+                continue
+            best_score = float(mx)
+            best_loc = (x0 + loc[0], y0 + loc[1])
+            best_size = (tw, th)
+        if best_loc is None:
+            return None
+        return {"score": best_score, "loc": best_loc, "size": best_size}
+
     # ---------- 画面变化（帧间差异） ----------
     def signature(self, frame):
         """缩到 160x90 灰度并轻度模糊，作为帧间比较用的指纹。
@@ -268,13 +341,20 @@ class Detector:
 
         圆环判据只依赖图标圆心，不需要模板图；模板匹配才需要模板。
         之前统一用 template 判断，会出现「已标定但清过模板 → 自动检测静默不跑」。
+
+        两个图标位是或的关系：只要有一个能跑，检测就该跑起来。
         """
+        second_ok = self.use_second() and self.template2 is not None
         if self.use_template():
-            return self.template is not None
-        return self.state.config.get("icon_center") is not None
+            return self.template is not None or second_ok
+        return self.state.config.get("icon_center") is not None or second_ok
 
     def ready_hint(self):
         """未就绪时给用户看的提示。"""
+        if self.use_second():
+            if self.use_template():
+                return "两个图标位都还没标定（中央图标模板 / 左下角三角）"
+            return "尚未标定播放图标位置（中央圆环或左下角三角，任一即可）"
         if self.use_template():
             return "尚未采样图标模板"
         return "尚未标定播放图标位置"

@@ -17,9 +17,12 @@ const ctx = canvas.getContext('2d');
 const HINTS = {
   browse: '框选手机屏幕区域，再点选画面中央的白色播放图标。',
   roi: '在画面上按住拖动，框住手机屏幕区域。',
-  icon: '点击画面中央那个白色圆环播放按钮（确保当前处于暂停状态）。'
+  icon: '点击画面中央那个白色圆环播放按钮（确保当前处于暂停状态）。',
+  icon2: '点击画面左下角控制条上的三角形播放符号（暂停时才会出现）。'
 };
-const MODE_LABELS = { browse: '浏览模式', roi: '框选屏幕区域', icon: '点选播放图标' };
+const MODE_LABELS = {
+  browse: '浏览模式', roi: '框选屏幕区域', icon: '点选播放图标', icon2: '点选左下角三角'
+};
 
 function flash(msg) {
   $('hint').textContent = msg;
@@ -63,6 +66,7 @@ const NUMBER_FIELDS = [
   ['det-confirm', 'detection.confirm_frames'],
   ['det-cooldown', 'detection.cooldown_s'],
   ['det-iconsize', 'detection.icon_size'],
+  ['det-threshold2', 'detection.threshold2'],
   ['det-static', 'detection.static_diff'],
   ['srv-timeout', 'servo.timeout_s'],
   ['srv-idle', 'servo.idle_angle'],
@@ -80,6 +84,7 @@ const CHECK_FIELDS = [
   ['det-auto', 'detection.auto'],
   ['det-multiscale', 'detection.multiscale'],
   ['det-motion', 'detection.motion_fallback'],
+  ['det-second', 'detection.use_second'],
   ['srv-detached', 'servo.start_detached']
 ];
 const TEXT_FIELDS = [
@@ -224,6 +229,20 @@ function drawOverlay() {
     ctx.moveTo(icon.x, icon.y - 10); ctx.lineTo(icon.x, icon.y + 10);
     ctx.stroke();
   }
+  // 第二图标位（左下角三角）用蓝色区分，尺寸小得多
+  const icon2 = cfg.icon_center2;
+  if (icon2) {
+    const s2 = icon2.size || 28;
+    const x2 = icon2.x - s2 / 2;
+    const y2 = icon2.y - s2 / 2;
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = Math.max(2, w / 320);
+    ctx.strokeRect(x2, y2, s2, s2);
+    ctx.beginPath();
+    ctx.moveTo(icon2.x - 7, icon2.y); ctx.lineTo(icon2.x + 7, icon2.y);
+    ctx.moveTo(icon2.x, icon2.y - 7); ctx.lineTo(icon2.x, icon2.y + 7);
+    ctx.stroke();
+  }
 }
 
 function toSource(e) {
@@ -250,6 +269,12 @@ function bindCanvas() {
       });
       flash(r.ok ? '已采样播放图标模板' : (r.error || '采样失败'));
       if (r.ok) lastTemplateReady = false;
+      await loadState();
+    } else if (mode === 'icon2') {
+      const r = await post('/api/calibrate/icon2', {
+        x: p.x, y: p.y, size: cfg.detection.icon2_size || 28
+      });
+      flash(r.ok ? '已采样左下角三角模板' : (r.error || '采样失败'));
       await loadState();
     }
   });
@@ -292,6 +317,8 @@ async function loadState() {
   setVal('det-matchmode', cfg.detection.match_mode === 'ring' ? 'gray' : (cfg.detection.match_mode || 'gray'));
   syncMatchRows();
   setVal('det-iconsize', cfg.detection.icon_size);
+  setVal('det-second', !!cfg.detection.use_second);
+  setVal('det-threshold2', cfg.detection.threshold2 == null ? 0.55 : cfg.detection.threshold2);
   setVal('det-motion', !!cfg.detection.motion_fallback);
   setVal('det-static', cfg.detection.static_diff == null ? 1.5 : cfg.detection.static_diff);
   setVal('srv-url', cfg.servo.base_url);
@@ -328,6 +355,7 @@ async function loadState() {
   setBadge('badge-auto', cfg.detection.auto ? '自动检测中' : '自动检测关闭', cfg.detection.auto);
 
   $('score').textContent = s.last_score == null ? '--' : Number(s.last_score).toFixed(3);
+  $('score2').textContent = s.last_score2 == null ? '--' : Number(s.last_score2).toFixed(3);
   const diffEl = $('diff');
   if (s.last_diff == null) {
     diffEl.textContent = '--';
@@ -337,8 +365,11 @@ async function loadState() {
     diffEl.style.color = s.motion_static ? '#176c43' : '#1c2430';
   }
   $('streak').textContent = (s.hit_streak || 0) + ' / ' + (cfg.detection.confirm_frames || 2);
-  $('tpl-info').textContent = (s.calibrated ? '已标定' : '未标定') +
-    (cfg.icon_center ? '（' + cfg.icon_center.size + 'px）' : '') +
+  const tplParts = [cfg.icon_center ? '中央 ' + cfg.icon_center.size + 'px' : '中央未标定'];
+  if (cfg.detection.use_second) {
+    tplParts.push(cfg.icon_center2 ? '左下角 ' + cfg.icon_center2.size + 'px' : '左下角未标定');
+  }
+  $('tpl-info').textContent = tplParts.join(' · ') +
     (s.template_ready && s.use_template ? ' · 模板已存' : '');
   $('template-img').style.visibility = s.template_ready ? 'visible' : 'hidden';
   // 只在模板状态从无到有时刷新一次，避免每轮轮询都重新下载 PNG

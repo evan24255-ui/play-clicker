@@ -24,6 +24,13 @@ EVENT_KEEP = 12  # 面板上保留的触发截图张数
 MOTION_MIN_BRIGHTNESS = 90  # 图标框平均亮度下限，挡掉熄屏/黑屏被当成“静止暂停”
 MOTION_MIN_SCORE = 0.50  # 兜底通道要求圆环得分接近阈值：画面里确实有圆环结构，只是没到线
 
+# 触发日志里的命中来源，和 judge_hit 返回的 kind 对应
+REASONS = {
+    "ring": "中央圆环命中",
+    "corner": "左下角三角命中",
+    "static": "圆环接近阈值且画面静止",
+}
+
 
 def load_config():
     with open(CONFIG_PATH, "r", encoding="utf-8") as fh:
@@ -50,6 +57,7 @@ class State:
         self._log_lock = threading.Lock()
         self.logs = collections.deque(maxlen=80)
         self.last_score = None
+        self.last_score2 = None  # 第二图标位（左下角三角）的匹配度
         self.last_trigger = 0.0
         self.hit_streak = 0
         self.camera_error = None
@@ -148,28 +156,33 @@ class State:
         return cam.get_display_frame() if cam is not None else None
 
 
-def judge_hit(state, cfg, frame, result):
+def judge_hit(state, cfg, frame, result, result2=None):
     """判定本次检测是否算“画面是暂停的”。返回 (是否命中, 命中来源)。
 
-    两条通道（或的关系，任一成立即命中）：
-      ring   —— 圆环/模板判据达标
+    三条通道（或的关系，任一成立即命中）：
+      ring   —— 中央白色圆环判据达标（或该模式下是模板匹配）
+      corner —— 左下角三角播放符号的模板匹配达标
       static —— 圆环接近达标 + 整帧没变化 + 图标区不是黑屏（浅色画面兜底）
 
-    static 通道存在的原因：背景很亮时圆环的对比度物理上不够，只能改看“画面有没有在动”。
-
-    但它不能只看 diff：视频内容本身静止时（片头水墨、定格镜头、慢镜头、缓冲卡顿），
-    画面同样一点都不动，光凭 diff 会把它们全判成暂停。实测水墨片头这类画面
-    圆环得分只有 0.22，却因为 diff 一直低于阈值而反复误点。
-    所以要求圆环得分已经接近阈值（确实有圆环结构，只是没到线），把纯静止画面挡在外面。
+    corner 通道是给「白底上看不见圆环、但暂停控制条一定会出现」的场景准备的：
+    控制条左下角那个实心三角是纯形状，不吃亮度对比，白背景上照样看得见。
     """
     threshold = float(cfg.get("threshold", 0.6))
     score = state.last_score or 0.0
     if result and score >= threshold:
         return True, "ring"
+    if result2 and (state.last_score2 or 0.0) >= float(cfg.get("threshold2", 0.55)):
+        return True, "corner"
 
+    # static 通道存在的原因：背景很亮时圆环的对比度物理上不够，只能改看“画面有没有在动”。
+    #
+    # 但它不能只看 diff：视频内容本身静止时（片头水墨、定格镜头、慢镜头、缓冲卡顿），
+    # 画面同样一点都不动，光凭 diff 会把它们全判成暂停。实测水墨片头这类画面
+    # 圆环得分只有 0.22，却因为 diff 一直低于阈值而反复误点。
+    # 所以要求圆环得分已经接近阈值（确实有圆环结构，只是没到线），把纯静止画面挡在外面。
     if not cfg.get("motion_fallback"):
         return False, None
-    if score < MOTION_MIN_SCORE:
+    if max(score, state.last_score2 or 0.0) < MOTION_MIN_SCORE:
         # 画面里没有圆环结构，只是没动——片头、定格、卡顿都属于这种情况
         return False, None
     # 用 or 而不是 get 的默认值：面板保存过的配置里该字段可能是 null，
@@ -199,6 +212,7 @@ def detection_loop(state):
                         "warn",
                     )
                 state.last_score = None
+                state.last_score2 = None
                 state.hit_streak = 0
             elif auto and ready:
                 state._ready_warned = None
@@ -214,12 +228,18 @@ def detection_loop(state):
 
                     result = state.detector.detect(frame)
                     state.last_score = result["score"] if result else 0.0
-                    threshold = float(cfg["threshold"])
-                    cooldown = float(cfg["cooldown_s"])
+                    # 第二图标位（左下角三角）只在标定过且开关打开时才跑，省算力
+                    result2 = (
+                        state.detector.detect_second(frame)
+                        if state.detector.use_second() and state.detector.template2 is not None
+                        else None
+                    )
+                    state.last_score2 = result2["score"] if result2 else 0.0
+                    cooldown = float(cfg.get("cooldown_s"))
                     need = max(1, int(cfg.get("confirm_frames", 2)))
                     now = time.time()
 
-                    hit, kind = judge_hit(state, cfg, frame, result)
+                    hit, kind = judge_hit(state, cfg, frame, result, result2)
                     if hit:
                         state.hit_streak += 1
                         state.last_kind = kind
@@ -234,19 +254,24 @@ def detection_loop(state):
                     ):
                         state.last_trigger = now
                         state.hit_streak = 0
-                        reason = "圆环命中" if state.last_kind == "ring" else "圆环接近阈值且画面静止"
+                        reason = REASONS.get(state.last_kind, "画面静止")
                         diff_text = "n/a" if state.last_diff is None else "%.1f" % state.last_diff
+                        best_result = result2 if state.last_kind == "corner" else result
+                        best_score = (
+                            state.last_score2 if state.last_kind == "corner" else state.last_score
+                        )
                         state.log(
                             "连续 %d 帧判定为暂停（%s，匹配度 %.3f / 画面变化 %s），自动触发点击"
-                            % (need, reason, state.last_score, diff_text),
+                            % (need, reason, best_score or 0.0, diff_text),
                             "click",
                         )
-                        state.snapshot_event(frame, state.last_score, "auto", result)
+                        state.snapshot_event(frame, best_score, "auto", best_result)
                         state.servo.click()
                         state.last_kind = None
             else:
                 state._ready_warned = None
                 state.last_score = None
+                state.last_score2 = None
                 state.hit_streak = 0
                 state.last_kind = None
                 # 关掉自动检测时丢掉帧间基准，重新开启时第一帧只做基准不判差异
@@ -305,6 +330,8 @@ def api_state():
             "detection_ready": state.detector.ready() if state.detector else False,
             "use_template": state.detector.use_template() if state.detector else False,
             "last_score": state.last_score,
+            "last_score2": state.last_score2,
+            "second_template_ready": bool(state.detector and state.detector.template2 is not None),
             "hit_streak": state.hit_streak,
             "last_trigger": state.last_trigger,
             "last_diff": state.last_diff,
@@ -396,6 +423,21 @@ def api_set_icon():
     return jsonify(ok=True, icon=state.config["icon_center"])
 
 
+@app.route("/api/calibrate/icon2", methods=["POST"])
+def api_set_icon2():
+    """标定第二图标位：暂停时控制条左下角的三角播放符号。"""
+    data = request.get_json(force=True)
+    frame = state.latest_frame()
+    if frame is None:
+        return jsonify(ok=False, error="摄像头无画面"), 503
+    ok = state.detector.set_template2_at(frame, data["x"], data["y"], data.get("size"))
+    if not ok:
+        return jsonify(ok=False, error="图标区域超出屏幕范围")
+    save_config(state.config)
+    state.log(f"已标定第二图标位（左下角三角）：{state.config['icon_center2']}", "ok")
+    return jsonify(ok=True, icon=state.config["icon_center2"])
+
+
 @app.route("/api/calibrate/auto_icon", methods=["POST"])
 def api_auto_icon():
     frame = state.latest_frame()
@@ -425,17 +467,24 @@ def api_preview():
     if frame is None:
         return jsonify(ok=False, error="摄像头无画面"), 503
     result = state.detector.detect(frame)
-    if result is None:
+    result2 = (
+        state.detector.detect_second(frame)
+        if state.detector.use_second() and state.detector.template2 is not None
+        else None
+    )
+    if result is None and result2 is None:
         msg = "本次未检测到播放图标"
         if not state.detector.ready():
             msg = "检测条件不足：" + state.detector.ready_hint()
         return jsonify(ok=False, error=msg)
-    return jsonify(
+    payload = jsonify(
         ok=True,
-        score=result["score"],
-        loc=list(result["loc"]),
-        size=list(result["size"]),
+        score=result["score"] if result else None,
+        score2=result2["score"] if result2 else None,
+        loc=list(result["loc"]) if result else None,
+        size=list(result["size"]) if result else None,
     )
+    return payload
 
 
 @app.route("/api/servo/click", methods=["POST"])

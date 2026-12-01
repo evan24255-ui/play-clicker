@@ -10,7 +10,7 @@ venv/
 config.json
 
 # 运行态产物
-template.png
+template*.png
 *.log
 
 # macOS
