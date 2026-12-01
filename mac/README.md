@@ -104,6 +104,7 @@ OpenCV: not authorized to capture video (status 0), requesting...
 | `detection.match_mode` | `ring`（白色圆环，默认）/ `gray` / `edge`；面板上的「使用图标模板」开关就是在 ring 与后两者之间切 |
 | `detection.confirm_frames` | 连续命中几帧才触发，默认 2 |
 | `detection.cooldown_s` | 两次触发最小间隔，默认 10s |
+| `detection.threshold` | 圆环判据阈值，默认 0.75（深底真圆环 0.99，浅底半透明圆环 0.85，伪结构 ≤0.5） |
 | `detection.use_second` | 是否启用第二图标位（左下角三角），默认开 |
 | `detection.threshold2` | 三角位模板匹配阈值，默认 0.75（平坦区虚高、时间数字能到 0.62，别调太低） |
 | `detection.icon2_size` | 三角位模板边长，默认 28px（三角本身约 16×22） |
