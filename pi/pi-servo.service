@@ -1,0 +1,17 @@
+[Unit]
+Description=Pi Servo Executor (pigpio HTTP)
+After=network-online.target pigpiod.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=evan
+WorkingDirectory=/home/evan/work/pi-play-clicker
+ExecStart=/usr/bin/python3 /home/evan/work/pi-play-clicker/servo_server.py
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

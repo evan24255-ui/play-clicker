@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>播放图标检测器</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<div class="app">
+  <header>
+    <div>
+      <h1>播放图标检测器</h1>
+      <p class="muted">树莓派 3B · 摄像头识别 · 舵机点击</p>
+    </div>
+    <div class="badges">
+      <span id="badge-camera" class="badge">摄像头</span>
+      <span id="badge-servo" class="badge">舵机</span>
+      <span id="badge-template" class="badge">模板</span>
+      <span id="badge-auto" class="badge">自动检测</span>
+    </div>
+  </header>
+
+  <main class="grid">
+    <section class="card">
+      <div class="card-head">
+        <h2>实时画面</h2>
+        <span id="mode-label" class="muted">浏览模式</span>
+      </div>
+      <div class="stage" id="stage">
+        <img id="feed" src="/video" alt="摄像头画面">
+        <canvas id="overlay"></canvas>
+      </div>
+      <p class="hint" id="hint">框选手机屏幕区域，再点选画面中央的白色播放图标。</p>
+      <div class="toolbar">
+        <button data-mode="browse" class="active">浏览</button>
+        <button data-mode="roi">框选屏幕</button>
+        <button data-mode="icon">点选图标</button>
+        <button id="btn-auto-roi">自动定位屏幕</button>
+        <button id="btn-auto-icon">自动找图标</button>
+        <button id="btn-clear-tpl">清除模板</button>
+      </div>
+      <div class="template-row">
+        <span class="muted">图标模板</span>
+        <img id="template-img" alt="模板预览">
+        <span id="tpl-info" class="muted">未采样</span>
+      </div>
+    </section>
+
+    <aside class="side">
+      <section class="card">
+        <h2>检测</h2>
+        <label class="row"><span>自动检测</span><input type="checkbox" id="det-auto"></label>
+        <label class="row"><span>间隔（秒）</span><input type="number" id="det-interval" step="0.5" min="0.5"></label>
+        <label class="row"><span>匹配阈值</span><input type="number" id="det-threshold" step="0.01" min="0" max="1"></label>
+        <label class="row"><span>连续确认帧数</span><input type="number" id="det-confirm" step="1" min="1" max="5"></label>
+        <label class="row"><span>冷却（秒）</span><input type="number" id="det-cooldown" step="1" min="0"></label>
+        <label class="row"><span>多尺度匹配</span><input type="checkbox" id="det-multiscale"></label>
+        <label class="row"><span>匹配方式</span>
+          <select id="det-matchmode">
+            <option value="gray">灰度</option>
+            <option value="edge">边缘（背景变化时更稳）</option>
+            <option value="ring">白色圆环（推荐，不依赖背景）</option>
+          </select>
+        </label>
+        <label class="row"><span>图标尺寸</span><input type="number" id="det-iconsize" step="8" min="32"></label>
+        <div class="score"><span>当前匹配度</span><strong id="score">--</strong></div>
+        <div class="score"><span>连续命中</span><strong id="streak">0 / 2</strong></div>
+        <button id="btn-preview" class="wide">测一次匹配度</button>
+        <button id="btn-click" class="wide primary">立即点击一次</button>
+      </section>
+
+      <section class="card">
+        <h2>舵机</h2>
+        <label class="row"><span>GPIO（BCM）</span><input type="number" id="srv-gpio" min="0" max="27"></label>
+        <label class="row"><span>起始角度</span><input type="number" id="srv-idle" step="1"></label>
+        <label class="row"><span>点击角度</span><input type="number" id="srv-press" step="1"></label>
+        <label class="row"><span>保持时间（ms）</span><input type="number" id="srv-hold" step="10" min="20"></label>
+        <label class="row"><span>角度下限</span><input type="number" id="srv-amin" step="1"></label>
+        <label class="row"><span>角度上限</span><input type="number" id="srv-amax" step="1"></label>
+        <label class="row"><span>脉宽下限（µs）</span><input type="number" id="srv-pmin" step="10"></label>
+        <label class="row"><span>脉宽上限（µs）</span><input type="number" id="srv-pmax" step="10"></label>
+        <label class="row"><span>启动时松开（防自转）</span><input type="checkbox" id="srv-detached"></label>
+        <div class="btn-row">
+          <button id="btn-save" class="primary">保存设置</button>
+          <button id="btn-home">回位</button>
+          <button id="btn-detach">松开</button>
+        </div>
+      </section>
+
+      <section class="card cal-card">
+        <h2>舵机校准</h2>
+        <p class="hint">舵机没有角度反馈，需看着机械臂位置标定。点“开始扫掠”让它自己来回转动，看到合适位置时点下方按钮记录。</p>
+        <div class="angle-readout">
+          <div><span class="muted">当前角度</span><strong id="cal-angle">--</strong></div>
+          <div><span class="muted">脉宽</span><strong id="cal-pulse">--</strong></div>
+        </div>
+        <input type="range" id="cal-slider" min="0" max="180" step="1" value="90">
+        <div class="btn-row">
+          <button id="cal-minus">−1°</button>
+          <button id="cal-plus">+1°</button>
+          <button id="cal-sweep">开始扫掠</button>
+          <button id="cal-stop">停止扫掠</button>
+        </div>
+        <div class="btn-row">
+          <button id="cal-set-idle">记录为起始角度</button>
+          <button id="cal-set-press" class="primary">记录为点击角度</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>摄像头</h2>
+        <label class="row"><span>来源</span>
+          <select id="cam-source">
+            <option value="auto">自动</option>
+            <option value="csi">CSI</option>
+            <option value="usb">USB</option>
+          </select>
+        </label>
+        <label class="row"><span>宽度</span><input type="number" id="cam-width" step="16" min="160"></label>
+        <label class="row"><span>高度</span><input type="number" id="cam-height" step="16" min="120"></label>
+        <label class="row"><span>帧率</span><input type="number" id="cam-fps" step="1" min="1" max="30"></label>
+      </section>
+
+      <section class="card logs-card">
+        <h2>事件</h2>
+        <ul id="logs"></ul>
+      </section>
+    </aside>
+  </main>
+</div>
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

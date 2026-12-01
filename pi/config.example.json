@@ -1,0 +1,13 @@
+{
+  "servo": {
+    "gpio": 18,
+    "idle_angle": 90,
+    "press_angle": 120,
+    "hold_ms": 250,
+    "angle_min": 0,
+    "angle_max": 180,
+    "pulse_min_us": 500,
+    "pulse_max_us": 2500,
+    "start_detached": true
+  }
+}

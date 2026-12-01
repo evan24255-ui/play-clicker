@@ -1,0 +1,4 @@
+opencv-python>=4.9
+Flask>=3.0
+requests>=2.31
+urllib3<2   # macOS 系统 Python 的 LibreSSL 不兼容 urllib3 2.x
