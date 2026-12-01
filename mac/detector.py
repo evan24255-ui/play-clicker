@@ -136,8 +136,11 @@ class Detector:
     def detect_ring(self, frame):
         """在标定位置附近找白色圆环。
 
-        判据：圆周像素的亮度显著高于其内外两侧。白色圆环无论视频背景是深是浅，
-        都满足"环带比紧邻内外圈更亮"；原判据"内圈更暗"在浅色视频背景上会失效。
+        判据：环带亮度同时高于其内侧和外侧（取两侧差异的较小值）。白色圆环无论
+        视频背景是深是浅都满足这条；原判据「内圈更暗」在浅色视频背景上会失效。
+
+        取两侧最小值而不是平均值，是为了排除「白色区域包围一个暗块」这种伪结构：
+        那种情况外圈和环带一样亮，只有内圈暗，平均值会被拉高，最小值会归零。
         """
         icon = self.state.config.get("icon_center")
         if not icon:
@@ -183,10 +186,18 @@ class Detector:
                         outer = ring_brightness(cx, cy, r, 12)
                         if ring is None or inner is None or outer is None:
                             continue
-                        contrast = ring - 0.5 * (inner + outer)
+                        # 圆环的几何定义是「内外两侧都比环带暗」，所以取两侧较弱的
+                        # 那个差异。用平均值会被一侧的同亮抵消掉：白屏上「大片白色
+                        # 包围一个暗块」时，外圈和环带一样亮（差 0），但内圈很暗，
+                        # 平均值仍显得很有对比，于是假阳性分数反而高于真圆环。
+                        d_in = ring - inner
+                        d_out = ring - outer
+                        contrast = min(d_in, d_out)
                         # 归一化：除以 (255 - 背景亮度)，背景越亮分母越小，
-                        # 保证浅色背景下的微弱对比也能得到合理分数
-                        denom = max(30.0, 255.0 - 0.5 * (inner + outer))
+                        # 保证浅色背景下的微弱对比也能得到合理分数。
+                        # 下限取 60（原来是 30）：白屏时空域差异只有 JPEG 噪声量级，
+                        # 分母太小会把它放大成高分。
+                        denom = max(60.0, 255.0 - 0.5 * (inner + outer))
                         score = contrast / denom
                         if ring < 180:  # 环带本身必须足够亮
                             continue
