@@ -211,6 +211,41 @@ class Detector:
             "radius": r,
         }
 
+    # ---------- 画面变化（帧间差异） ----------
+    def signature(self, frame):
+        """缩到 160x90 灰度并轻度模糊，作为帧间比较用的指纹。
+
+        缩小 + 模糊是为了忽略相机噪点：USB 摄像头静止画面也会有 1~3 的噪声，
+        不处理的话“静止”永远判不出来。
+        """
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        small = cv2.resize(gray, (160, 90), interpolation=cv2.INTER_AREA)
+        return cv2.GaussianBlur(small, (5, 5), 0)
+
+    @staticmethod
+    def frame_diff(prev, cur):
+        """两帧指纹的平均绝对差（0~255）。越小说明画面越静止。"""
+        return float(np.mean(cv2.absdiff(prev, cur)))
+
+    def icon_brightness(self, frame):
+        """图标框内的平均亮度。
+
+        用来挡掉“熄屏 / 黑屏”被误判成静止暂停：手机黑屏时画面同样完全不动，
+        但那个场景下点击毫无意义。
+        """
+        icon = self.state.config.get("icon_center")
+        if not icon:
+            return None
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        h, w = gray.shape[:2]
+        size = int(icon.get("size", 96))
+        x0 = max(0, min(w - 1, int(icon["x"]) - size // 2))
+        y0 = max(0, min(h - 1, int(icon["y"]) - size // 2))
+        patch = gray[y0:min(h, y0 + size), x0:min(w, x0 + size)]
+        if patch.size == 0:
+            return None
+        return float(patch.mean())
+
     # ---------- 就绪判断 ----------
     def use_template(self):
         """当前是否走模板匹配（否则为白色圆环判据）。"""

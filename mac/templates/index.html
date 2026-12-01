@@ -75,7 +75,11 @@
         </label>
         <p class="hint" id="mode-hint"></p>
         <label class="row"><span>图标尺寸</span><input type="number" id="det-iconsize" step="8" min="32"></label>
+        <label class="row"><span>画面静止兜底</span><input type="checkbox" id="det-motion"></label>
+        <label class="row"><span>静止判定阈值</span><input type="number" id="det-static" step="0.5" min="0" max="30" title="相邻两次检测的整帧平均差异，小于该值算“画面没动”。先看上方的“画面变化”读数：暂停时一般 0.2~1.5，播放时 3 以上。"></label>
+        <p class="hint">静止兜底用于浅色画面：白底上圆环判据物理上判不出来，但暂停时画面不动、播放时画面在变。开启后先别急着跑，看一眼“画面变化”读数再定阈值。</p>
         <div class="score"><span>当前匹配度</span><strong id="score">--</strong></div>
+        <div class="score"><span>画面变化</span><strong id="diff">--</strong></div>
         <div class="score"><span>连续命中</span><strong id="streak">0 / 2</strong></div>
         <button id="btn-preview" class="wide">测一次匹配度</button>
         <button id="btn-click" class="wide primary">立即点击一次</button>

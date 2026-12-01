@@ -63,6 +63,7 @@ const NUMBER_FIELDS = [
   ['det-confirm', 'detection.confirm_frames'],
   ['det-cooldown', 'detection.cooldown_s'],
   ['det-iconsize', 'detection.icon_size'],
+  ['det-static', 'detection.static_diff'],
   ['srv-timeout', 'servo.timeout_s'],
   ['srv-idle', 'servo.idle_angle'],
   ['srv-press', 'servo.press_angle'],
@@ -78,6 +79,7 @@ const NUMBER_FIELDS = [
 const CHECK_FIELDS = [
   ['det-auto', 'detection.auto'],
   ['det-multiscale', 'detection.multiscale'],
+  ['det-motion', 'detection.motion_fallback'],
   ['srv-detached', 'servo.start_detached']
 ];
 const TEXT_FIELDS = [
@@ -290,6 +292,8 @@ async function loadState() {
   setVal('det-matchmode', cfg.detection.match_mode === 'ring' ? 'gray' : (cfg.detection.match_mode || 'gray'));
   syncMatchRows();
   setVal('det-iconsize', cfg.detection.icon_size);
+  setVal('det-motion', !!cfg.detection.motion_fallback);
+  setVal('det-static', cfg.detection.static_diff == null ? 1.5 : cfg.detection.static_diff);
   setVal('srv-url', cfg.servo.base_url);
   setVal('srv-token', cfg.servo.token);
   setVal('srv-timeout', cfg.servo.timeout_s);
@@ -324,6 +328,14 @@ async function loadState() {
   setBadge('badge-auto', cfg.detection.auto ? '自动检测中' : '自动检测关闭', cfg.detection.auto);
 
   $('score').textContent = s.last_score == null ? '--' : Number(s.last_score).toFixed(3);
+  const diffEl = $('diff');
+  if (s.last_diff == null) {
+    diffEl.textContent = '--';
+    diffEl.style.color = '';
+  } else {
+    diffEl.textContent = Number(s.last_diff).toFixed(1) + (s.motion_static ? ' 静止' : '');
+    diffEl.style.color = s.motion_static ? '#176c43' : '#1c2430';
+  }
   $('streak').textContent = (s.hit_streak || 0) + ' / ' + (cfg.detection.confirm_frames || 2);
   $('tpl-info').textContent = (s.calibrated ? '已标定' : '未标定') +
     (cfg.icon_center ? '（' + cfg.icon_center.size + 'px）' : '') +

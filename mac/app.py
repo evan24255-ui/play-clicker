@@ -21,6 +21,7 @@ from remote_servo import RemoteServo
 BASE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(BASE, "config.json")
 EVENT_KEEP = 12  # 面板上保留的触发截图张数
+MOTION_MIN_BRIGHTNESS = 90  # 图标框平均亮度下限，挡掉熄屏/黑屏被当成“静止暂停”
 
 
 def load_config():
@@ -59,6 +60,10 @@ class State:
         self.events = collections.deque(maxlen=EVENT_KEEP)
         self._event_seq = 0
         self._ready_warned = None
+        # 帧间差异：上一帧指纹与最近一次差异值
+        self.last_sig = None
+        self.last_diff = None
+        self.last_kind = None
 
     def log(self, msg, kind="info"):
         ts = time.strftime("%H:%M:%S")
@@ -125,6 +130,8 @@ class State:
             backend = cam.start()
             self.camera = cam
             self.camera_error = None
+            self.last_sig = None  # 换了摄像头，帧间差异的基准要重来
+            self.last_diff = None
             c = self.config["camera"]
             self.log(f"摄像头就绪：{backend} {c['width']}x{c['height']} @{c['fps']}fps", "ok")
         except Exception as exc:
@@ -138,6 +145,31 @@ class State:
     def display_frame(self):
         cam = self.camera
         return cam.get_display_frame() if cam is not None else None
+
+
+def judge_hit(state, cfg, frame, result):
+    """判定本次检测是否算“画面是暂停的”。返回 (是否命中, 命中来源)。
+
+    两条通道：
+      ring   —— 圆环/模板判据达标（原有逻辑）
+      static —— 整帧几乎没变化 + 图标区域不是黑屏（浅色画面兜底）
+
+    static 通道存在的原因：背景亮度 >248 时，圆环要拿到 0.80 分需要 24 级以上对比度，
+    相机曝光下物理上不可能。但“暂停时画面不动”这个信号与画面亮度无关。
+    """
+    threshold = float(cfg.get("threshold", 0.8))
+    if result and (state.last_score or 0.0) >= threshold:
+        return True, "ring"
+
+    if not cfg.get("motion_fallback"):
+        return False, None
+    if state.last_diff is None or state.last_diff > float(cfg.get("static_diff", 1.5)):
+        return False, None
+    bright = state.detector.icon_brightness(frame)
+    if bright is None or bright < MOTION_MIN_BRIGHTNESS:
+        # 屏幕黑着的时候画面同样完全静止，但点它没有意义
+        return False, None
+    return True, "static"
 
 
 def detection_loop(state):
@@ -161,16 +193,29 @@ def detection_loop(state):
                 state._ready_warned = None
                 frame = state.latest_frame()
                 if frame is not None:
+                    # 先算帧间差异：浅色背景下圆环判据会失效，改用“画面是否静止”兜底
+                    sig = state.detector.signature(frame)
+                    if state.last_sig is not None:
+                        state.last_diff = state.detector.frame_diff(state.last_sig, sig)
+                    else:
+                        state.last_diff = None
+                    state.last_sig = sig
+
                     result = state.detector.detect(frame)
                     state.last_score = result["score"] if result else 0.0
                     threshold = float(cfg["threshold"])
                     cooldown = float(cfg["cooldown_s"])
                     need = max(1, int(cfg.get("confirm_frames", 2)))
                     now = time.time()
-                    if result and state.last_score >= threshold:
+
+                    hit, kind = judge_hit(state, cfg, frame, result)
+                    if hit:
                         state.hit_streak += 1
+                        state.last_kind = kind
                     else:
                         state.hit_streak = 0
+                        state.last_kind = None
+
                     if (
                         state.hit_streak >= need
                         and not state.servo.sweeping
@@ -178,17 +223,24 @@ def detection_loop(state):
                     ):
                         state.last_trigger = now
                         state.hit_streak = 0
+                        reason = "圆环命中" if state.last_kind == "ring" else "画面静止兜底"
+                        diff_text = "n/a" if state.last_diff is None else "%.1f" % state.last_diff
                         state.log(
-                            "连续 %d 帧命中播放图标（匹配度 %.3f），自动触发点击"
-                            % (need, state.last_score),
+                            "连续 %d 帧判定为暂停（%s，匹配度 %.3f / 画面变化 %s），自动触发点击"
+                            % (need, reason, state.last_score, diff_text),
                             "click",
                         )
                         state.snapshot_event(frame, state.last_score, "auto", result)
                         state.servo.click()
+                        state.last_kind = None
             else:
                 state._ready_warned = None
                 state.last_score = None
                 state.hit_streak = 0
+                state.last_kind = None
+                # 关掉自动检测时丢掉帧间基准，重新开启时第一帧只做基准不判差异
+                state.last_sig = None
+                state.last_diff = None
         except Exception as exc:
             state.log(f"检测循环异常：{exc}", "error")
         time.sleep(max(0.5, float(state.config["detection"]["interval_s"])))
@@ -244,6 +296,12 @@ def api_state():
             "last_score": state.last_score,
             "hit_streak": state.hit_streak,
             "last_trigger": state.last_trigger,
+            "last_diff": state.last_diff,
+            "last_kind": state.last_kind,
+            "motion_static": (
+                state.last_diff is not None
+                and state.last_diff <= float(state.config["detection"].get("static_diff", 1.5))
+            ),
             "events": state.event_meta(),
             "logs": list(state.logs)[:30],
             "server_time": time.time(),

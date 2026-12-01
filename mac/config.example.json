@@ -26,7 +26,9 @@
     "confirm_frames": 2,
     "multiscale": false,
     "match_mode": "ring",
-    "icon_size": 130
+    "icon_size": 130,
+    "motion_fallback": false,
+    "static_diff": 1.5
   },
   "roi": null,
   "icon_center": null
