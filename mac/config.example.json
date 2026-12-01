@@ -21,7 +21,7 @@
   "detection": {
     "auto": false,
     "interval_s": 4,
-    "threshold": 0.6,
+    "threshold": 0.85,
     "cooldown_s": 10,
     "confirm_frames": 2,
     "multiscale": false,

@@ -63,7 +63,7 @@
         <h2>检测</h2>
         <label class="row"><span>自动检测</span><input type="checkbox" id="det-auto"></label>
         <label class="row"><span>间隔（秒）</span><input type="number" id="det-interval" step="0.5" min="0.5"></label>
-        <label class="row"><span>匹配阈值</span><input type="number" id="det-threshold" step="0.01" min="0" max="1" title="圆环判据：暂停画面正常 0.7~0.9，白屏或没有圆环时 0.4 以下。默认 0.60。模板匹配模式下的分数量纲不同，需另行标定。"></label>
+        <label class="row"><span>匹配阈值</span><input type="number" id="det-threshold" step="0.01" min="0" max="1" title="圆环判据：真实暂停画面实测 0.99，白屏/题牌等伪结构在 0.5 以下。默认 0.85。模板匹配模式下的分数量纲不同，需另行标定。"></label>
         <label class="row"><span>连续确认帧数</span><input type="number" id="det-confirm" step="1" min="1" max="5"></label>
         <label class="row"><span>冷却（秒）</span><input type="number" id="det-cooldown" step="1" min="0"></label>
         <label class="row"><span>多尺度匹配</span><input type="checkbox" id="det-multiscale"></label>
