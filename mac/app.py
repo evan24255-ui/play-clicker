@@ -11,6 +11,7 @@ import os
 import threading
 import time
 
+import cv2
 from flask import Flask, Response, jsonify, render_template, request, send_file
 
 from camera import Camera
@@ -19,6 +20,7 @@ from remote_servo import RemoteServo
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(BASE, "config.json")
+EVENT_KEEP = 12  # 面板上保留的触发截图张数
 
 
 def load_config():
@@ -53,12 +55,59 @@ class State:
         self.detector = None
         self.servo = RemoteServo(self.config["servo"], self.log)
         self.running = True
+        # 最近几次触发时的画面，只在内存里留最近 EVENT_KEEP 张
+        self.events = collections.deque(maxlen=EVENT_KEEP)
+        self._event_seq = 0
+        self._ready_warned = None
 
     def log(self, msg, kind="info"):
         ts = time.strftime("%H:%M:%S")
         with self._log_lock:
             self.logs.appendleft({"time": ts, "msg": str(msg), "kind": kind})
         print(f"[{ts}] {msg}", flush=True)
+
+    def snapshot_event(self, frame, score, kind, result=None):
+        """把触发瞬间的画面压成 JPEG 存进环形缓冲，供面板回看。
+
+        只存内存不落盘：重启即清空，也不会把仓库目录搞脏。
+        """
+        if frame is None:
+            return None
+        try:
+            img = frame.copy()
+            if result and result.get("loc") and result.get("size"):
+                x, y = result["loc"]
+                w, h = result["size"]
+                cx, cy = int(x + w / 2), int(y + h / 2)
+                r = max(8, int(min(w, h) / 2))
+                cv2.circle(img, (cx, cy), r, (80, 200, 90), 2)
+                cv2.line(img, (cx - 8, cy), (cx + 8, cy), (80, 200, 90), 1)
+                cv2.line(img, (cx, cy - 8), (cx, cy + 8), (80, 200, 90), 1)
+            if img.shape[1] > 640:
+                scale = 640.0 / img.shape[1]
+                img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+            ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+            if not ok:
+                return None
+            self._event_seq += 1
+            event = {
+                "id": self._event_seq,
+                "time": time.strftime("%H:%M:%S"),
+                "score": None if score is None else round(float(score), 3),
+                "kind": kind,
+                "jpeg": buf.tobytes(),
+            }
+            self.events.appendleft(event)
+            return event
+        except Exception as exc:
+            self.log(f"保存触发截图失败：{exc}", "error")
+            return None
+
+    def event_meta(self):
+        return [
+            {"id": e["id"], "time": e["time"], "score": e["score"], "kind": e["kind"]}
+            for e in self.events
+        ]
 
     def start(self):
         self.detector = Detector(self)
@@ -95,7 +144,21 @@ def detection_loop(state):
     while state.running:
         try:
             cfg = state.config["detection"]
-            if cfg.get("auto") and state.detector.template is not None:
+            auto = bool(cfg.get("auto"))
+            ready = state.detector.ready()
+
+            if auto and not ready:
+                # 别静默失败：只在第一次进入“开着但没标定”状态时提示一次
+                if state._ready_warned != "not-ready":
+                    state._ready_warned = "not-ready"
+                    state.log(
+                        "自动检测已开启，但%s，不会触发" % state.detector.ready_hint(),
+                        "warn",
+                    )
+                state.last_score = None
+                state.hit_streak = 0
+            elif auto and ready:
+                state._ready_warned = None
                 frame = state.latest_frame()
                 if frame is not None:
                     result = state.detector.detect(frame)
@@ -116,12 +179,14 @@ def detection_loop(state):
                         state.last_trigger = now
                         state.hit_streak = 0
                         state.log(
-                            "连续 %d 帧命中播放图标（匹配度 %.3f），触发点击"
+                            "连续 %d 帧命中播放图标（匹配度 %.3f），自动触发点击"
                             % (need, state.last_score),
                             "click",
                         )
+                        state.snapshot_event(frame, state.last_score, "auto", result)
                         state.servo.click()
             else:
+                state._ready_warned = None
                 state.last_score = None
                 state.hit_streak = 0
         except Exception as exc:
@@ -173,9 +238,13 @@ def api_state():
                 "sweeping": state.servo.sweeping,
             },
             "template_ready": state.detector.template is not None if state.detector else False,
+            "calibrated": bool(state.config.get("icon_center")),
+            "detection_ready": state.detector.ready() if state.detector else False,
+            "use_template": state.detector.use_template() if state.detector else False,
             "last_score": state.last_score,
             "hit_streak": state.hit_streak,
             "last_trigger": state.last_trigger,
+            "events": state.event_meta(),
             "logs": list(state.logs)[:30],
             "server_time": time.time(),
         }
@@ -214,6 +283,14 @@ def api_template():
     return send_file(TEMPLATE_PATH, mimetype="image/png")
 
 
+@app.route("/api/events/<int:eid>.jpg")
+def api_event_image(eid):
+    for event in state.events:
+        if event["id"] == eid:
+            return Response(event["jpeg"], mimetype="image/jpeg")
+    return jsonify(ok=False, error="截图已过期"), 404
+
+
 @app.route("/api/calibrate/roi", methods=["POST"])
 def api_set_roi():
     data = request.get_json(force=True)
@@ -246,7 +323,7 @@ def api_set_icon():
     if not ok:
         return jsonify(ok=False, error="图标区域超出屏幕范围")
     save_config(state.config)
-    state.log(f"已采样播放图标模板：{state.config['icon_center']}", "ok")
+    state.log(f"已标定播放图标位置：{state.config['icon_center']}", "ok")
     return jsonify(ok=True, icon=state.config["icon_center"])
 
 
@@ -269,7 +346,7 @@ def api_auto_icon():
 def api_clear_template():
     state.detector.clear_template()
     save_config(state.config)
-    state.log("已清除播放图标模板", "info")
+    state.log("已清除图标标定与模板（需重新点选图标）", "info")
     return jsonify(ok=True)
 
 
@@ -280,7 +357,10 @@ def api_preview():
         return jsonify(ok=False, error="摄像头无画面"), 503
     result = state.detector.detect(frame)
     if result is None:
-        return jsonify(ok=False, error="请先采样播放图标模板")
+        msg = "本次未检测到播放图标"
+        if not state.detector.ready():
+            msg = "检测条件不足：" + state.detector.ready_hint()
+        return jsonify(ok=False, error=msg)
     return jsonify(
         ok=True,
         score=result["score"],
@@ -291,7 +371,13 @@ def api_preview():
 
 @app.route("/api/servo/click", methods=["POST"])
 def api_click():
-    return jsonify(ok=state.servo.click())
+    # 先抓帧再动作：舵机要动 0.65s，抓完再截时间点更贴近“按下那一刻”
+    frame = state.latest_frame()
+    ok = state.servo.click()
+    if frame is not None:
+        state.snapshot_event(frame, state.last_score, "manual")
+    state.log("手动触发一次点击：%s" % ("成功" if ok else "失败"), "click" if ok else "error")
+    return jsonify(ok=ok, error=None if ok else state.servo.error)
 
 
 @app.route("/api/servo/home", methods=["POST"])

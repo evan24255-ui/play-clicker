@@ -101,7 +101,7 @@ OpenCV: not authorized to capture video (status 0), requesting...
 | `servo.base_url` | `http://192.168.5.19:8001` |
 | `servo.token` | 与 `pi/servo_server.py` 的 `TOKEN` 一致（默认 `change-me`） |
 | `servo.idle_angle` / `press_angle` | 起始角 / 点击角，默认沿用树莓派已校准的 120° / 85° |
-| `detection.match_mode` | `ring`（白色圆环，推荐）/ `gray` / `edge` |
+| `detection.match_mode` | `ring`（白色圆环，默认）/ `gray` / `edge`；面板上的「使用图标模板」开关就是在 ring 与后两者之间切 |
 | `detection.confirm_frames` | 连续命中几帧才触发，默认 2 |
 | `detection.cooldown_s` | 两次触发最小间隔，默认 10s |
 
@@ -115,7 +115,13 @@ OpenCV: not authorized to capture video (status 0), requesting...
 4. “舵机校准”里扫掠并“记录为起始角度 / 点击角度”。
 5. 先“立即点击一次”验证机械动作，再打开“自动检测”。
 
-检测逻辑：圆环亮度对比 → 连续 2 帧命中 → 冷却 10 秒后调用树莓派点击。
+检测逻辑：圆环亮度对比（或模板匹配）→ 连续 2 帧命中 → 冷却 10 秒后调用树莓派点击。
+
+补充：
+
+- **「使用图标模板」开关**默认关闭。关闭时只按圆环亮度判断，不需要模板图；打开后走灰度/边缘模板匹配，需先采样图标。
+- **「最近触发」**在预览下方，每次触发（自动或手动）都会留一张带绿圈的截图，横向滚动，点开可放大。只存内存最近 12 张。
+- **「事件」**日志会记录自动触发、手动点击、摄像头/执行端异常；自动检测开着但没标定时会给红字提示，不会静默不动作。
 
 ## 四、Mac 端 API
 

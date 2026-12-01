@@ -51,6 +51,40 @@ button.primary:hover { background: #1d4ed8; }
 .logs-card li.ok .msg { color: #176c43; }
 .logs-card li.error .msg { color: #b42318; }
 .logs-card li.click .msg { color: #b54708; font-weight: 600; }
+.logs-card li.warn .msg { color: #b54708; }
+
+/* 最近触发：横向滚动的缩略图条 */
+.events-block { margin-top: 18px; border-top: 1px solid #eef1f5; padding-top: 14px; }
+.events-block .card-head { margin-bottom: 8px; }
+.event-strip { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 6px; }
+.event-strip .muted { margin: 0; }
+.event-thumb {
+  flex: 0 0 auto; width: 132px; margin: 0; cursor: zoom-in;
+  border-radius: 8px; overflow: hidden; background: #f5f7fa;
+}
+.event-thumb img { display: block; width: 132px; height: auto; border: 1px solid #e2e6ec; border-radius: 8px; }
+.event-thumb figcaption {
+  font-size: 11px; color: #6b7686; padding: 3px 2px 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* 点击放大 */
+.lightbox {
+  position: fixed; inset: 0; z-index: 50; padding: 24px;
+  background: rgba(10, 14, 20, 0.84);
+  display: flex; align-items: center; justify-content: center; cursor: zoom-out;
+}
+.lightbox[hidden] { display: none; }
+.lightbox figure { margin: 0; max-width: 92vw; }
+.lightbox img {
+  display: block; max-width: 92vw; max-height: 78vh;
+  border-radius: 10px; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+}
+.lightbox figcaption {
+  color: #e5e9f0; text-align: center; font-size: 13px; margin-top: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
 .cal-card .hint { margin: 0 0 10px; }
 .angle-readout { display: flex; gap: 10px; margin-bottom: 10px; }
 .angle-readout > div {

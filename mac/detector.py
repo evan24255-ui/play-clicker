@@ -211,6 +211,28 @@ class Detector:
             "radius": r,
         }
 
+    # ---------- 就绪判断 ----------
+    def use_template(self):
+        """当前是否走模板匹配（否则为白色圆环判据）。"""
+        mode = self.state.config["detection"].get("match_mode", "gray")
+        return mode != "ring"
+
+    def ready(self):
+        """当前匹配方式是否具备检测条件。
+
+        圆环判据只依赖图标圆心，不需要模板图；模板匹配才需要模板。
+        之前统一用 template 判断，会出现「已标定但清过模板 → 自动检测静默不跑」。
+        """
+        if self.use_template():
+            return self.template is not None
+        return self.state.config.get("icon_center") is not None
+
+    def ready_hint(self):
+        """未就绪时给用户看的提示。"""
+        if self.use_template():
+            return "尚未采样图标模板"
+        return "尚未标定播放图标位置"
+
     # ---------- 检测 ----------
     def detect(self, frame):
         mode = self.state.config["detection"].get("match_mode", "gray")

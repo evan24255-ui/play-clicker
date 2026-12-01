@@ -7,6 +7,8 @@ let flashTimer = null;
 let calDragging = false;
 let lastAngleSent = 0;
 let lastTemplateReady = null;
+let currentEvents = [];
+let lastEventKey = '';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('overlay');
@@ -78,9 +80,6 @@ const CHECK_FIELDS = [
   ['det-multiscale', 'detection.multiscale'],
   ['srv-detached', 'servo.start_detached']
 ];
-const SELECT_FIELDS = [
-  ['det-matchmode', 'detection.match_mode']
-];
 const TEXT_FIELDS = [
   ['srv-url', 'servo.base_url'],
   ['srv-token', 'servo.token'],
@@ -100,9 +99,6 @@ function bindConfigFields() {
   CHECK_FIELDS.forEach(([id, path]) => {
     $(id).addEventListener('change', handler($(id), path, (el) => el.checked));
   });
-  SELECT_FIELDS.forEach(([id, path]) => {
-    $(id).addEventListener('change', handler($(id), path, (el) => el.value));
-  });
   TEXT_FIELDS.forEach(([id, path]) => {
     $(id).addEventListener('change', handler($(id), path, (el) => el.value.trim()));
   });
@@ -113,6 +109,59 @@ function setBadge(id, text, state) {
   el.textContent = text;
   el.classList.toggle('on', state === true);
   el.classList.toggle('off', state === false);
+}
+
+/* ---------- 匹配方式：圆环判据 / 模板匹配 ---------- */
+function syncMatchRows() {
+  const useTpl = $('det-use-template').checked;
+  $('matchmode-row').style.display = useTpl ? 'flex' : 'none';
+  $('mode-hint').textContent = useTpl
+    ? '模板匹配：拿采样下来的图标小块做比对，适合图标形状特殊的场景。'
+    : '圆环判据：只按圆周亮度对比判断，不依赖模板图，换主题也不用重新采样。';
+}
+
+async function applyMatchMode() {
+  const useTpl = $('det-use-template').checked;
+  const mode = useTpl ? ($('det-matchmode').value || 'gray') : 'ring';
+  setPath(cfg, 'detection.match_mode', mode);
+  await post('/api/config', cfg);
+  await loadState();
+  flash(useTpl ? '已切换到模板匹配' : '已切换到白色圆环判据');
+}
+
+/* ---------- 最近触发截图 ---------- */
+function renderEvents(list) {
+  currentEvents = list || [];
+  const key = currentEvents.map((e) => e.id).join(',');
+  if (key === lastEventKey) return;
+  lastEventKey = key;
+  const strip = $('event-strip');
+  $('events-count').textContent = currentEvents.length + ' 条';
+  if (!currentEvents.length) {
+    strip.innerHTML = '<p class="muted">还没有触发记录，自动或手动点击后会在这里留下截图。</p>';
+    return;
+  }
+  strip.innerHTML = currentEvents.map((e) => {
+    const score = e.score == null ? '' : ' · ' + Number(e.score).toFixed(3);
+    const kind = e.kind === 'auto' ? '自动' : '手动';
+    return '<figure class="event-thumb" data-id="' + e.id + '" title="点击放大">' +
+      '<img src="/api/events/' + e.id + '.jpg" alt="触发截图" loading="lazy">' +
+      '<figcaption>' + escapeHtml(e.time) + ' · ' + kind + score + '</figcaption></figure>';
+  }).join('');
+}
+
+function openLightbox(id, meta) {
+  const e = meta || {};
+  const kind = e.kind === 'auto' ? '自动触发' : '手动触发';
+  const score = e.score == null ? '' : ' · 匹配度 ' + Number(e.score).toFixed(3);
+  $('lightbox-img').src = '/api/events/' + id + '.jpg';
+  $('lightbox-cap').textContent = (e.time || '') + ' · ' + kind + score;
+  $('lightbox').hidden = false;
+}
+
+function closeLightbox() {
+  $('lightbox').hidden = true;
+  $('lightbox-img').removeAttribute('src');
 }
 
 function escapeHtml(s) {
@@ -237,7 +286,9 @@ async function loadState() {
   setVal('det-confirm', cfg.detection.confirm_frames || 2);
   setVal('det-cooldown', cfg.detection.cooldown_s);
   setVal('det-multiscale', cfg.detection.multiscale);
-  setVal('det-matchmode', cfg.detection.match_mode || 'gray');
+  setVal('det-use-template', !!s.use_template);
+  setVal('det-matchmode', cfg.detection.match_mode === 'ring' ? 'gray' : (cfg.detection.match_mode || 'gray'));
+  syncMatchRows();
   setVal('det-iconsize', cfg.detection.icon_size);
   setVal('srv-url', cfg.servo.base_url);
   setVal('srv-token', cfg.servo.token);
@@ -268,14 +319,15 @@ async function loadState() {
 
   setBadge('badge-camera', s.camera.backend ? '摄像头 ' + s.camera.backend : '摄像头异常', !!s.camera.backend);
   setBadge('badge-servo', s.servo.connected ? '执行端在线' : '执行端离线', s.servo.connected);
-  setBadge('badge-template', s.template_ready ? '模板就绪' : '未采样模板', s.template_ready);
+  const modeName = s.use_template ? '模板匹配' : '圆环判据';
+  setBadge('badge-template', s.detection_ready ? modeName + '就绪' : modeName + '未就绪', s.detection_ready);
   setBadge('badge-auto', cfg.detection.auto ? '自动检测中' : '自动检测关闭', cfg.detection.auto);
 
   $('score').textContent = s.last_score == null ? '--' : Number(s.last_score).toFixed(3);
   $('streak').textContent = (s.hit_streak || 0) + ' / ' + (cfg.detection.confirm_frames || 2);
-  $('tpl-info').textContent = s.template_ready
-    ? (cfg.icon_center ? cfg.icon_center.size + 'px 模板' : '模板就绪')
-    : '未采样';
+  $('tpl-info').textContent = (s.calibrated ? '已标定' : '未标定') +
+    (cfg.icon_center ? '（' + cfg.icon_center.size + 'px）' : '') +
+    (s.template_ready && s.use_template ? ' · 模板已存' : '');
   $('template-img').style.visibility = s.template_ready ? 'visible' : 'hidden';
   // 只在模板状态从无到有时刷新一次，避免每轮轮询都重新下载 PNG
   if (s.template_ready && !lastTemplateReady) {
@@ -287,6 +339,7 @@ async function loadState() {
     '<li class="' + escapeHtml(l.kind) + '"><span class="time">' + escapeHtml(l.time) +
     '</span><span class="msg">' + escapeHtml(l.msg) + '</span></li>'
   ).join('');
+  renderEvents(s.events);
   drawOverlay();
 }
 
@@ -397,8 +450,33 @@ function bindButtons() {
   $('cal-set-press').addEventListener('click', () => recordAngle('press_angle', '点击角度'));
 }
 
+function bindMatchMode() {
+  const onChange = async () => {
+    if (!cfg) return;
+    await applyMatchMode();
+  };
+  $('det-use-template').addEventListener('change', onChange);
+  $('det-matchmode').addEventListener('change', onChange);
+}
+
+function bindEventPanel() {
+  $('event-strip').addEventListener('click', (ev) => {
+    const fig = ev.target.closest('.event-thumb');
+    if (!fig) return;
+    const id = fig.dataset.id;
+    const meta = currentEvents.find((e) => String(e.id) === String(id));
+    openLightbox(id, meta);
+  });
+  $('lightbox').addEventListener('click', closeLightbox);
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && !$('lightbox').hidden) closeLightbox();
+  });
+}
+
 bindConfigFields();
 bindCanvas();
 bindButtons();
+bindMatchMode();
+bindEventPanel();
 loadState();
 setInterval(loadState, 2000);

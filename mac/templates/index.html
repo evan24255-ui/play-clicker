@@ -45,6 +45,16 @@
         <img id="template-img" alt="模板预览">
         <span id="tpl-info" class="muted">未采样</span>
       </div>
+
+      <div class="events-block">
+        <div class="card-head">
+          <h2>最近触发</h2>
+          <span id="events-count" class="muted">0 条</span>
+        </div>
+        <div id="event-strip" class="event-strip">
+          <p class="muted">还没有触发记录。</p>
+        </div>
+      </div>
     </section>
 
     <aside class="side">
@@ -56,13 +66,14 @@
         <label class="row"><span>连续确认帧数</span><input type="number" id="det-confirm" step="1" min="1" max="5"></label>
         <label class="row"><span>冷却（秒）</span><input type="number" id="det-cooldown" step="1" min="0"></label>
         <label class="row"><span>多尺度匹配</span><input type="checkbox" id="det-multiscale"></label>
-        <label class="row"><span>匹配方式</span>
+        <label class="row"><span>使用图标模板</span><input type="checkbox" id="det-use-template"></label>
+        <label class="row" id="matchmode-row"><span>模板匹配方式</span>
           <select id="det-matchmode">
             <option value="gray">灰度</option>
             <option value="edge">边缘（背景变化时更稳）</option>
-            <option value="ring">白色圆环（推荐，不依赖背景）</option>
           </select>
         </label>
+        <p class="hint" id="mode-hint"></p>
         <label class="row"><span>图标尺寸</span><input type="number" id="det-iconsize" step="8" min="32"></label>
         <div class="score"><span>当前匹配度</span><strong id="score">--</strong></div>
         <div class="score"><span>连续命中</span><strong id="streak">0 / 2</strong></div>
@@ -128,6 +139,14 @@
     </aside>
   </main>
 </div>
+
+<div id="lightbox" class="lightbox" hidden>
+  <figure>
+    <img id="lightbox-img" alt="触发截图">
+    <figcaption id="lightbox-cap"></figcaption>
+  </figure>
+</div>
+
 <script src="{{ url_for('static', filename='app.js') }}"></script>
 </body>
 </html>
