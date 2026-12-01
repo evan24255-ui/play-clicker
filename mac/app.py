@@ -22,6 +22,7 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(BASE, "config.json")
 EVENT_KEEP = 12  # 面板上保留的触发截图张数
 MOTION_MIN_BRIGHTNESS = 90  # 图标框平均亮度下限，挡掉熄屏/黑屏被当成“静止暂停”
+MOTION_MIN_SCORE = 0.50  # 兜底通道要求圆环得分接近阈值：画面里确实有圆环结构，只是没到线
 
 
 def load_config():
@@ -150,20 +151,30 @@ class State:
 def judge_hit(state, cfg, frame, result):
     """判定本次检测是否算“画面是暂停的”。返回 (是否命中, 命中来源)。
 
-    两条通道：
-      ring   —— 圆环/模板判据达标（原有逻辑）
-      static —— 整帧几乎没变化 + 图标区域不是黑屏（浅色画面兜底）
+    两条通道（或的关系，任一成立即命中）：
+      ring   —— 圆环/模板判据达标
+      static —— 圆环接近达标 + 整帧没变化 + 图标区不是黑屏（浅色画面兜底）
 
-    static 通道存在的原因：背景亮度 >248 时，圆环要拿到 0.80 分需要 24 级以上对比度，
-    相机曝光下物理上不可能。但“暂停时画面不动”这个信号与画面亮度无关。
+    static 通道存在的原因：背景很亮时圆环的对比度物理上不够，只能改看“画面有没有在动”。
+
+    但它不能只看 diff：视频内容本身静止时（片头水墨、定格镜头、慢镜头、缓冲卡顿），
+    画面同样一点都不动，光凭 diff 会把它们全判成暂停。实测水墨片头这类画面
+    圆环得分只有 0.22，却因为 diff 一直低于阈值而反复误点。
+    所以要求圆环得分已经接近阈值（确实有圆环结构，只是没到线），把纯静止画面挡在外面。
     """
-    threshold = float(cfg.get("threshold", 0.8))
-    if result and (state.last_score or 0.0) >= threshold:
+    threshold = float(cfg.get("threshold", 0.6))
+    score = state.last_score or 0.0
+    if result and score >= threshold:
         return True, "ring"
 
     if not cfg.get("motion_fallback"):
         return False, None
-    if state.last_diff is None or state.last_diff > float(cfg.get("static_diff", 1.5)):
+    if score < MOTION_MIN_SCORE:
+        # 画面里没有圆环结构，只是没动——片头、定格、卡顿都属于这种情况
+        return False, None
+    # 用 or 而不是 get 的默认值：面板保存过的配置里该字段可能是 null，
+    # key 存在时 get 的默认值不生效，float(None) 会直接抛异常
+    if state.last_diff is None or state.last_diff > float(cfg.get("static_diff") or 1.5):
         return False, None
     bright = state.detector.icon_brightness(frame)
     if bright is None or bright < MOTION_MIN_BRIGHTNESS:
@@ -223,7 +234,7 @@ def detection_loop(state):
                     ):
                         state.last_trigger = now
                         state.hit_streak = 0
-                        reason = "圆环命中" if state.last_kind == "ring" else "画面静止兜底"
+                        reason = "圆环命中" if state.last_kind == "ring" else "圆环接近阈值且画面静止"
                         diff_text = "n/a" if state.last_diff is None else "%.1f" % state.last_diff
                         state.log(
                             "连续 %d 帧判定为暂停（%s，匹配度 %.3f / 画面变化 %s），自动触发点击"
@@ -300,7 +311,7 @@ def api_state():
             "last_kind": state.last_kind,
             "motion_static": (
                 state.last_diff is not None
-                and state.last_diff <= float(state.config["detection"].get("static_diff", 1.5))
+                and state.last_diff <= float(state.config["detection"].get("static_diff") or 1.5)
             ),
             "events": state.event_meta(),
             "logs": list(state.logs)[:30],
