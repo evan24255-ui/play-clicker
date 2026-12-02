@@ -141,6 +141,28 @@
         <label class="row"><span>帧率</span><input type="number" id="cam-fps" step="1" min="1" max="30"></label>
       </section>
 
+      <section class="card">
+        <h2>画面曝光</h2>
+        <p class="hint">OpenCV 在 macOS 上不支持调曝光，这里直接改摄像头硬件参数。点“应用曝光”后会把设备值读回来显示，读回没变说明这台相机不认这个参数。</p>
+        <div class="score"><span>整帧亮度</span><strong id="exp-brightness">--</strong></div>
+        <div class="score"><span>高光截断</span><strong id="exp-clip">--</strong></div>
+        <label class="row"><span>模式</span>
+          <select id="exp-mode">
+            <option value="auto">自动（可加补偿）</option>
+            <option value="manual">手动（快门 + ISO）</option>
+            <option value="locked">锁定当前</option>
+          </select>
+        </label>
+        <label class="row"><span>曝光补偿（EV）</span><input type="number" id="exp-bias" step="0.1" min="-3" max="3" title="自动曝光下把整体调暗/调亮。画面过曝就填负数，例如 -1 到 -2。"></label>
+        <label class="row"><span>快门（ms）</span><input type="number" id="exp-duration" step="1" min="1" title="手动模式用。室内常见 1/30 s ≈ 33ms；过曝就调小，比如 10~20ms。"></label>
+        <label class="row"><span>ISO</span><input type="number" id="exp-iso" step="10" min="10" title="手动模式用。调低 ISO 能压曝光，太高会有噪点。常见 100~400。"></label>
+        <div class="btn-row">
+          <button id="btn-exp-apply" class="primary">应用曝光</button>
+          <button id="btn-exp-auto">恢复自动</button>
+        </div>
+        <p class="hint" id="exp-info">--</p>
+      </section>
+
       <section class="card logs-card">
         <h2>事件</h2>
         <ul id="logs"></ul>

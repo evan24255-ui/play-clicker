@@ -302,6 +302,32 @@ function bindCanvas() {
   canvas.addEventListener('pointercancel', finish);
 }
 
+function renderExposure(cam) {
+  const stats = cam && cam.stats;
+  $('exp-brightness').textContent = stats ? stats.brightness : '--';
+  const clipEl = $('exp-clip');
+  if (stats) {
+    clipEl.textContent = stats.clip + '%';
+    // 截断超过 15% 就是真的过曝了，软件调色补不回来，只能改曝光或环境光
+    clipEl.style.color = stats.clip >= 15 ? '#a4231f' : (stats.clip >= 5 ? '#8a5a00' : '');
+  } else {
+    clipEl.textContent = '--';
+    clipEl.style.color = '';
+  }
+  const info = $('exp-info');
+  const e = cam && cam.exposure;
+  if (!e || e.ok === false) {
+    info.textContent = (e && e.error) ? e.error : (cam && cam.avctl_ready === false
+      ? '未安装 PyObjC，无法控制曝光' : '未读取到曝光信息');
+    return;
+  }
+  const dur = e.duration_s == null ? '--' : (e.duration_s * 1000).toFixed(1) + ' ms';
+  info.textContent = [e.name, e.mode_label,
+    '快门 ' + dur,
+    'ISO ' + (e.iso == null ? '--' : e.iso),
+    '补偿 ' + e.bias + ' EV'].join(' · ');
+}
+
 async function loadState() {
   const s = await api('/api/state');
   if (!s.config) return;
@@ -336,6 +362,12 @@ async function loadState() {
   setVal('cam-width', cfg.camera.width);
   setVal('cam-height', cfg.camera.height);
   setVal('cam-fps', cfg.camera.fps);
+  const exp = cfg.camera.exposure || {};
+  setVal('exp-mode', exp.mode || 'auto');
+  setVal('exp-bias', exp.bias == null ? '' : exp.bias);
+  setVal('exp-duration', exp.duration_ms == null ? '' : exp.duration_ms);
+  setVal('exp-iso', exp.iso == null ? '' : exp.iso);
+  renderExposure(s.camera);
 
   const slider = $('cal-slider');
   slider.min = cfg.servo.angle_min;
@@ -422,8 +454,36 @@ function bindButtons() {
   simple('btn-detach', '/api/servo/detach', '舵机已松开');
 
   $('btn-save').addEventListener('click', async () => {
+    // 曝光那一块也一起带上，免得改了数字点“保存设置”却没反应
+    if (cfg && cfg.camera) {
+      const numOrNull = (id) => ($(id).value === '' ? null : Number($(id).value));
+      cfg.camera.exposure = {
+        mode: $('exp-mode').value,
+        bias: numOrNull('exp-bias'),
+        duration_ms: numOrNull('exp-duration'),
+        iso: numOrNull('exp-iso')
+      };
+    }
     await post('/api/config', cfg);
     flash('设置已保存');
+    await loadState();
+  });
+
+  $('btn-exp-apply').addEventListener('click', async () => {
+    const body = {
+      mode: $('exp-mode').value,
+      bias: $('exp-bias').value === '' ? null : Number($('exp-bias').value),
+      duration_ms: $('exp-duration').value === '' ? null : Number($('exp-duration').value),
+      iso: $('exp-iso').value === '' ? null : Number($('exp-iso').value)
+    };
+    const r = await post('/api/camera/exposure', body);
+    flash(r.ok ? '曝光已应用（已读回设备值）' : (r.error || '曝光设置未生效'));
+    await loadState();
+  });
+
+  $('btn-exp-auto').addEventListener('click', async () => {
+    const r = await post('/api/camera/exposure', { mode: 'auto', bias: 0 });
+    flash(r.ok ? '已恢复自动曝光' : (r.error || '恢复自动失败'));
     await loadState();
   });
 

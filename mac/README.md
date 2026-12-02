@@ -98,6 +98,7 @@ OpenCV: not authorized to capture video (status 0), requesting...
 | 字段 | 说明 |
 |---|---|
 | `camera.source` | `0` = USB 摄像头；也支持 `1` 或 `http://...` / `rtsp://...` |
+| `camera.exposure` | 曝光设置，`{mode: auto/manual/locked, bias, duration_ms, iso}`，由面板「画面曝光」写入 |
 | `servo.base_url` | `http://192.168.5.19:8001` |
 | `servo.token` | 与 `pi/servo_server.py` 的 `TOKEN` 一致（默认 `change-me`） |
 | `servo.idle_angle` / `press_angle` | 起始角 / 点击角，默认沿用树莓派已校准的 120° / 85° |

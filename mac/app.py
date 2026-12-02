@@ -14,6 +14,7 @@ import time
 import cv2
 from flask import Flask, Response, jsonify, render_template, request, send_file
 
+import avctl
 from camera import Camera
 from detector import Detector, TEMPLATE_PATH
 from remote_servo import RemoteServo
@@ -30,6 +31,24 @@ REASONS = {
     "corner": "左下角三角命中",
     "static": "圆环接近阈值且画面静止",
 }
+
+
+def frame_stats(frame):
+    """整帧亮度与高光截断比例，用来判断曝光是不是过了头。
+
+    clip 是“亮度已经顶到 255”的像素占比。这个值一旦偏高就说明画面真的
+    过曝了，丢掉的高光用任何软件调色都补不回来，只能改硬件曝光或环境光。
+    """
+    if frame is None:
+        return None
+    try:
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        return {
+            "brightness": round(float(gray.mean()), 1),
+            "clip": round(float((gray >= 253).mean()) * 100, 1),
+        }
+    except Exception:
+        return None
 
 
 def load_config():
@@ -143,9 +162,50 @@ class State:
             self.last_diff = None
             c = self.config["camera"]
             self.log(f"摄像头就绪：{backend} {c['width']}x{c['height']} @{c['fps']}fps", "ok")
+            # 曝光只能在相机开始出帧之后设置：没出帧时驱动读回的都是 0/nan
+            self.apply_exposure(log=True)
         except Exception as exc:
             self.camera_error = str(exc)
             self.log(f"摄像头启动失败：{exc}", "error")
+
+    def camera_index(self):
+        """摄像头序号（网络流返回 0，曝光设置对它没有意义）。"""
+        raw = self.config["camera"].get("source", 0)
+        if isinstance(raw, int):
+            return raw
+        text = str(raw).strip()
+        return int(text) if text.lstrip("-").isdigit() else 0
+
+    def apply_exposure(self, log=False):
+        """把配置里的曝光参数写到摄像头。"""
+        conf = self.config["camera"].get("exposure") or {}
+        mode = conf.get("mode") or "auto"
+        bias = conf.get("bias")
+        duration_ms = conf.get("duration_ms")
+        iso = conf.get("iso")
+        if mode == "auto" and not bias and not duration_ms and not iso:
+            # 全默认值，不去碰相机，免得覆盖上一次手动调好的状态
+            return None
+        if mode == "manual" and not (duration_ms and iso):
+            # 手动模式还没填齐，静默跳过（面板上点“应用曝光”时会明确报错）
+            return None
+        result = avctl.apply(self.camera_index(), mode=mode, bias=bias,
+                             duration_ms=duration_ms, iso=iso)
+        if log:
+            if result.get("ok"):
+                after = result.get("after") or {}
+                dur = after.get("duration_s")
+                self.log(
+                    "已应用曝光：%s，快门 %s ms，ISO %s，补偿 %s EV"
+                    % (after.get("mode_label") or mode,
+                       "--" if dur is None else round(dur * 1000, 1),
+                       after.get("iso") if after.get("iso") is not None else "--",
+                       after.get("bias")),
+                    "ok",
+                )
+            else:
+                self.log("曝光设置未生效：%s" % result.get("error"), "error")
+        return result
 
     def latest_frame(self):
         cam = self.camera
@@ -317,6 +377,9 @@ def api_state():
                 "width": state.camera.frame_size[0] if state.camera and state.camera.frame_size else cam_cfg["width"],
                 "height": state.camera.frame_size[1] if state.camera and state.camera.frame_size else cam_cfg["height"],
                 "error": state.camera_error or (state.camera.error if state.camera else None),
+                "stats": frame_stats(state.latest_frame()),
+                "exposure": avctl.status(state.camera_index()) if state.camera else None,
+                "avctl_ready": avctl.AVAILABLE,
             },
             "servo": {
                 "connected": state.servo.connected,
@@ -354,13 +417,81 @@ def api_config():
     old_servo = copy.deepcopy(state.config["servo"])
     deep_update(state.config, data)
     save_config(state.config)
-    if state.config["camera"] != old_camera:
+    # 曝光参数单独走 /api/camera/exposure，改它不应该重启摄像头
+    new_camera = {k: v for k, v in state.config["camera"].items() if k != "exposure"}
+    old_camera_cmp = {k: v for k, v in old_camera.items() if k != "exposure"}
+    if new_camera != old_camera_cmp:
         state.start_camera()
+    elif state.config["camera"].get("exposure") != old_camera.get("exposure"):
+        state.apply_exposure(log=True)
     if state.config["servo"] != old_servo:
         state.servo.reconfigure()
         state.servo.connect()
     state.log("配置已保存", "ok")
     return jsonify(ok=True, config=state.config)
+
+
+@app.route("/api/camera/exposure", methods=["GET", "POST"])
+def api_camera_exposure():
+    """摄像头曝光控制。
+
+    OpenCV 的 AVFoundation 后端不支持曝光，这里直接走 AVFoundation 的设备对象。
+    返回里带 before / after 读回值：读回没变就是这台相机不认这个参数。
+    """
+    if request.method == "GET":
+        return jsonify(
+            ok=True,
+            available=avctl.AVAILABLE,
+            exposure=avctl.status(state.camera_index()),
+            stats=frame_stats(state.latest_frame()),
+        )
+
+    data = request.get_json(force=True) or {}
+    mode = (data.get("mode") or "auto").strip()
+    if mode not in ("auto", "manual", "locked"):
+        return jsonify(ok=False, error="模式只能是 auto / manual / locked")
+
+    def num(key):
+        value = data.get(key)
+        if value in (None, ""):
+            return None
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+
+    conf = {"mode": mode, "bias": num("bias"),
+            "duration_ms": num("duration_ms"), "iso": num("iso")}
+    if mode == "manual" and not (conf["duration_ms"] and conf["iso"]):
+        return jsonify(ok=False, error="手动曝光要同时填快门时间（ms）和 ISO")
+
+    result = avctl.apply(state.camera_index(), mode=mode, bias=conf["bias"],
+                         duration_ms=conf["duration_ms"], iso=conf["iso"])
+    # 只有真的生效了才记进配置，避免把不支持的值持久化
+    if result.get("ok"):
+        state.config["camera"]["exposure"] = conf
+        save_config(state.config)
+        after = result.get("after") or {}
+        dur = after.get("duration_s")
+        state.log(
+            "曝光已改为 %s：快门 %s ms，ISO %s，补偿 %s EV"
+            % (after.get("mode_label") or mode,
+               "--" if dur is None else round(dur * 1000, 1),
+               after.get("iso") if after.get("iso") is not None else "--",
+               after.get("bias")),
+            "ok",
+        )
+    else:
+        state.log("曝光调整失败：%s" % result.get("error"), "error")
+
+    return jsonify(
+        ok=bool(result.get("ok")),
+        error=result.get("error"),
+        warnings=result.get("warnings"),
+        before=result.get("before"),
+        exposure=result.get("after") or avctl.status(state.camera_index()),
+        stats=frame_stats(state.latest_frame()),
+    )
 
 
 @app.route("/api/snapshot")

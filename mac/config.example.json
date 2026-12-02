@@ -3,7 +3,13 @@
     "source": "0",
     "width": 1280,
     "height": 720,
-    "fps": 10
+    "fps": 10,
+    "exposure": {
+      "mode": "auto",
+      "bias": null,
+      "duration_ms": null,
+      "iso": null
+    }
   },
   "servo": {
     "base_url": "http://192.168.1.100:8001",

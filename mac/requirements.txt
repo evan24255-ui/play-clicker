@@ -2,3 +2,11 @@ opencv-python>=4.9
 Flask>=3.0
 requests>=2.31
 urllib3<2   # macOS 系统 Python 的 LibreSSL 不兼容 urllib3 2.x
+# 曝光控制（可选）：OpenCV 的 AVFoundation 后端不支持曝光，只能直接调 AVCaptureDevice。
+# 不装也能正常跑，只是面板里“画面曝光”那一块不可用。
+# Python 3.9 只能装 9.x（10 以后没有 cp39 轮子，会去源码编译并失败），所以分开钉版本。
+pyobjc-core==9.2; python_version < "3.10"
+pyobjc-framework-Cocoa==9.2; python_version < "3.10"
+pyobjc-framework-CoreMedia==9.2; python_version < "3.10"
+pyobjc-framework-AVFoundation==9.2; python_version < "3.10"
+pyobjc-framework-AVFoundation>=10.0; python_version >= "3.10"
